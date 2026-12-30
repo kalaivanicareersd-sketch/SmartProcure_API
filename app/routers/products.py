@@ -1,0 +1,52 @@
+from typing import Annotated
+
+from fastapi import APIRouter, HTTPException, Path, Query, status
+
+from app.core.database import DbConnection
+from app.repositories import products
+from app.schemas import Product, ProductPage, ProductSort
+
+MAX_ID = 2**63 - 1
+
+PincodeId = Annotated[int, Query(ge=1, le=MAX_ID, description="Prices differ by pincode")]
+IdFilter = Annotated[list[Annotated[int, Query(ge=1, le=MAX_ID)]] | None, Query()]
+
+router = APIRouter(prefix="/products", tags=["products"])
+
+
+@router.get("", response_model=ProductPage)
+def list_products(
+    conn: DbConnection,
+    pincode_id: PincodeId,
+    search: Annotated[str | None, Query(max_length=100, pattern=r"^[^\x00]*$")] = None,
+    platform_id: IdFilter = None,
+    category_id: IdFilter = None,
+    in_stock: bool = False,
+    sort: ProductSort = ProductSort.NAME,
+    page: Annotated[int, Query(ge=1, le=100_000)] = 1,
+    page_size: Annotated[int, Query(ge=1, le=100)] = 24,
+):
+    items, total = products.list_products(
+        conn,
+        pincode_id=pincode_id,
+        search=search,
+        platform_ids=platform_id,
+        category_ids=category_id,
+        in_stock=in_stock,
+        sort=sort,
+        page=page,
+        page_size=page_size,
+    )
+    return {"items": items, "total": total, "page": page, "page_size": page_size}
+
+
+@router.get("/{product_id}", response_model=Product)
+def get_product(
+    product_id: Annotated[int, Path(ge=1, le=MAX_ID)],
+    pincode_id: PincodeId,
+    conn: DbConnection,
+):
+    product = products.get_product(conn, product_id, pincode_id)
+    if product is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Product not found.")
+    return product
