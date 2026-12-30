@@ -26,10 +26,16 @@ All `/api/v1` endpoints except login need an `Authorization: Bearer <token>` hea
 | GET | `/api/v1/pincodes` | Delivery locations |
 | GET | `/api/v1/products` | Product search with offers from each platform |
 | GET | `/api/v1/products/{id}` | One product with all its offers |
+| GET | `/api/v1/brands` | Brands with product counts |
+| GET | `/api/v1/orders` | Signed-in user's orders |
+| GET, POST | `/api/v1/addresses` | List or add delivery addresses |
+| PUT | `/api/v1/addresses/{id}` | Edit an address or make it the default |
+| GET, POST | `/api/v1/alerts` | List or create price alerts |
+| PATCH | `/api/v1/alerts/{id}` | Pause or resume an alert |
 | GET | `/health` | API and database check |
 
-`/products` requires `pincode_id` and accepts `search`, `platform_id` and `category_id` (both repeatable),
-`in_stock`, `sort` (`name`, `price_asc`, `price_desc`, `savings`), `page` and `page_size`.
+`/products` requires `pincode_id` and accepts `search`, `platform_id`, `category_id`, `brand_id` and
+`product_id` (all repeatable), `min_price`, `max_price`, `in_stock`, `sort` (`name`, `price_asc`, `price_desc`, `savings`), `page` and `page_size`.
 
 Email-only login does not prove who the user is. Add real authentication before exposing this publicly.
 
@@ -42,9 +48,9 @@ Email-only login does not prove who the user is. Add real authentication before 
 
 ## Test
 
-Tests create a temporary schema and drop it afterwards. Point them at a non-production database.
+Tests use the database configured in `.env` and only read from it.
 
 ```bash
 .venv/bin/pip install -r requirements-dev.txt
-TEST_DATABASE_URL=postgresql://user:password@localhost:5432/some_dev_db .venv/bin/pytest
+.venv/bin/pytest
 ```

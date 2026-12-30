@@ -17,8 +17,9 @@ PRODUCT_CTE = """
         LEFT JOIN brands b ON b.brand_id = p.brand_id
         LEFT JOIN categories c ON c.category_id = p.category_id
         LEFT JOIN units u ON u.unit_id = p.unit_id
-        WHERE (%(product_id)s::bigint IS NULL OR p.product_id = %(product_id)s)
+        WHERE (%(product_ids)s::bigint[] IS NULL OR p.product_id = ANY(%(product_ids)s))
           AND (%(category_ids)s::bigint[] IS NULL OR p.category_id = ANY(%(category_ids)s))
+          AND (%(brand_ids)s::bigint[] IS NULL OR p.brand_id = ANY(%(brand_ids)s))
           AND CONCAT_WS(' ', b.brand_name, p.product_name, c.category_name)
               ILIKE ALL(%(patterns)s::text[])
     ),
@@ -49,6 +50,7 @@ PRODUCT_CTE = """
             product_id,
             MIN(price) FILTER (WHERE is_buyable) AS best_price,
             MAX(price) FILTER (WHERE is_buyable) AS highest_price,
+            ROUND(AVG(price) FILTER (WHERE is_buyable), 2) AS average_price,
             COUNT(*) FILTER (WHERE is_buyable) AS available_count,
             JSONB_AGG(
                 JSONB_BUILD_OBJECT(
@@ -67,10 +69,13 @@ PRODUCT_CTE = """
         GROUP BY product_id
     ),
     result AS (
-        SELECT m.*, s.best_price, s.highest_price, s.available_count, s.offers
+        SELECT m.*, s.best_price, s.highest_price, s.average_price,
+               s.available_count, s.offers
         FROM matched m
         JOIN summary s ON s.product_id = m.product_id
-        WHERE NOT %(in_stock)s OR s.available_count > 0
+        WHERE (NOT %(in_stock)s OR s.available_count > 0)
+          AND (%(min_price)s::numeric IS NULL OR s.best_price >= %(min_price)s)
+          AND (%(max_price)s::numeric IS NULL OR s.best_price <= %(max_price)s)
     )
 """
 
@@ -101,17 +106,24 @@ def list_products(
     search: str | None,
     platform_ids: list[int] | None,
     category_ids: list[int] | None,
+    brand_ids: list[int] | None,
+    product_ids: list[int] | None,
+    min_price: float | None,
+    max_price: float | None,
     in_stock: bool,
     sort: ProductSort,
     page: int,
     page_size: int,
 ) -> tuple[list[dict], int]:
     params = {
-        "product_id": None,
+        "product_ids": product_ids or None,
         "pincode_id": pincode_id,
         "patterns": _search_patterns(search),
         "platform_ids": platform_ids or None,
         "category_ids": category_ids or None,
+        "brand_ids": brand_ids or None,
+        "min_price": min_price,
+        "max_price": max_price,
         "in_stock": in_stock,
         "limit": page_size,
         "offset": (page - 1) * page_size,
@@ -131,11 +143,14 @@ def get_product(conn: Connection, product_id: int, pincode_id: int) -> dict | No
     return conn.execute(
         PRODUCT_CTE + "SELECT * FROM result",
         {
-            "product_id": product_id,
+            "product_ids": [product_id],
             "pincode_id": pincode_id,
             "patterns": [],
             "platform_ids": None,
             "category_ids": None,
+            "brand_ids": None,
+            "min_price": None,
+            "max_price": None,
             "in_stock": False,
         },
     ).fetchone()

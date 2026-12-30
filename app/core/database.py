@@ -20,8 +20,7 @@ def create_pool(settings: Settings) -> ConnectionPool:
             "row_factory": dict_row,
             "autocommit": True,
             "connect_timeout": 5,
-            # Every current endpoint only reads. PostgreSQL enforces that here;
-            # remove the read-only option when the first write endpoint is added.
+            # Read-only by default. Writes must opt in with SET TRANSACTION READ WRITE.
             "options": (
                 "-c default_transaction_read_only=on "
                 f"-c search_path={settings.db_schema}"

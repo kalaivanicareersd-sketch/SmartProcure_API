@@ -2,7 +2,7 @@ from fastapi import APIRouter
 
 from app.core.database import DbConnection
 from app.repositories import catalog
-from app.schemas import Category, Pincode, Platform
+from app.schemas import Brand, Category, Pincode, Platform
 
 router = APIRouter(tags=["catalog"])
 
@@ -15,6 +15,11 @@ def list_platforms(conn: DbConnection):
 @router.get("/categories", response_model=list[Category])
 def list_categories(conn: DbConnection):
     return catalog.list_categories(conn)
+
+
+@router.get("/brands", response_model=list[Brand])
+def list_brands(conn: DbConnection):
+    return catalog.list_brands(conn)
 
 
 @router.get("/pincodes", response_model=list[Pincode])

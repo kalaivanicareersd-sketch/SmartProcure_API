@@ -40,3 +40,15 @@ def list_pincodes(conn: Connection) -> list[dict]:
         ORDER BY c.city_name, pc.pincode
         """
     ).fetchall()
+
+
+def list_brands(conn: Connection) -> list[dict]:
+    return conn.execute(
+        """
+        SELECT b.brand_id, b.brand_name, COUNT(*) AS product_count
+        FROM brands b
+        JOIN products p ON p.brand_id = b.brand_id
+        GROUP BY b.brand_id, b.brand_name
+        ORDER BY b.brand_name
+        """
+    ).fetchall()

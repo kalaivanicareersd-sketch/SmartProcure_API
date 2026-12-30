@@ -10,6 +10,7 @@ MAX_ID = 2**63 - 1
 
 PincodeId = Annotated[int, Query(ge=1, le=MAX_ID, description="Prices differ by pincode")]
 IdFilter = Annotated[list[Annotated[int, Query(ge=1, le=MAX_ID)]] | None, Query()]
+PriceFilter = Annotated[float | None, Query(ge=0, le=1_000_000)]
 
 router = APIRouter(prefix="/products", tags=["products"])
 
@@ -21,6 +22,10 @@ def list_products(
     search: Annotated[str | None, Query(max_length=100, pattern=r"^[^\x00]*$")] = None,
     platform_id: IdFilter = None,
     category_id: IdFilter = None,
+    brand_id: IdFilter = None,
+    product_id: IdFilter = None,
+    min_price: PriceFilter = None,
+    max_price: PriceFilter = None,
     in_stock: bool = False,
     sort: ProductSort = ProductSort.NAME,
     page: Annotated[int, Query(ge=1, le=100_000)] = 1,
@@ -32,6 +37,10 @@ def list_products(
         search=search,
         platform_ids=platform_id,
         category_ids=category_id,
+        brand_ids=brand_id,
+        product_ids=product_id,
+        min_price=min_price,
+        max_price=max_price,
         in_stock=in_stock,
         sort=sort,
         page=page,
