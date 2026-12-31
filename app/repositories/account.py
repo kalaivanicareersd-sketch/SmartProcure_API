@@ -187,3 +187,307 @@ def set_alert_active(
 
 def _get_alert(conn: Connection, user_id: int, alert_id: int) -> dict | None:
     return conn.execute(ALERT_SELECT + " AND a.alert_id = %s", (user_id, alert_id)).fetchone()
+
+
+def create_order(
+    conn: Connection,
+    user_id: int,
+    listing_id: int,
+    pincode_id: int,
+    quantity: float = 1,
+) -> dict | None:
+    """Create a confirmed single-item order in orders + order_items."""
+    with conn.transaction():
+        conn.execute("SET TRANSACTION READ WRITE")
+        listing = conn.execute(
+            """
+            SELECT pl.platform_id, la.latest_price
+            FROM product_listings pl
+            JOIN listing_availability la
+              ON la.listing_id = pl.listing_id AND la.pincode_id = %s
+            WHERE pl.listing_id = %s AND la.latest_price IS NOT NULL
+            """,
+            (pincode_id, listing_id),
+        ).fetchone()
+        if not listing:
+            return None
+
+        addr = conn.execute(
+            """
+            SELECT address_id
+            FROM user_addresses
+            WHERE user_id = %s
+            ORDER BY is_default DESC, address_id ASC
+            LIMIT 1
+            """,
+            (user_id,),
+        ).fetchone()
+        delivery_address_id = addr["address_id"] if addr else None
+
+        unit_price = float(listing["latest_price"])
+        total_amount = round(unit_price * float(quantity), 2)
+
+        order_row = conn.execute(
+            """
+            INSERT INTO orders (user_id, platform_id, delivery_address_id, order_status_id, total_amount, ordered_at)
+            SELECT %s, %s, %s, os.order_status_id, %s, LOCALTIMESTAMP
+            FROM order_statuses os
+            WHERE os.status_name = 'CONFIRMED'
+            RETURNING order_id
+            """,
+            (user_id, listing["platform_id"], delivery_address_id, total_amount),
+        ).fetchone()
+        if not order_row:
+            return None
+
+        order_id = order_row["order_id"]
+        conn.execute(
+            """
+            INSERT INTO order_items (order_id, listing_id, quantity, unit_price)
+            VALUES (%s, %s, %s, %s)
+            """,
+            (order_id, listing_id, quantity, unit_price),
+        )
+        return conn.execute(
+            """
+            SELECT
+                o.order_id,
+                o.ordered_at,
+                o.platform_id,
+                pf.platform_name,
+                s.status_name AS status,
+                o.total_amount,
+                COALESCE(i.items, '[]'::jsonb) AS items
+            FROM orders o
+            LEFT JOIN platforms pf ON pf.platform_id = o.platform_id
+            LEFT JOIN order_statuses s ON s.order_status_id = o.order_status_id
+            LEFT JOIN LATERAL (
+                SELECT JSONB_AGG(
+                    JSONB_BUILD_OBJECT(
+                        'product_id', p.product_id,
+                        'product_name', p.product_name,
+                        'brand_name', b.brand_name,
+                        'pack_quantity', p.quantity,
+                        'unit_name', u.unit_name,
+                        'units', oi.quantity,
+                        'unit_price', oi.unit_price
+                    )
+                    ORDER BY oi.order_item_id
+                ) AS items
+                FROM order_items oi
+                JOIN product_listings pl ON pl.listing_id = oi.listing_id
+                JOIN products p ON p.product_id = pl.product_id
+                LEFT JOIN brands b ON b.brand_id = p.brand_id
+                LEFT JOIN units u ON u.unit_id = p.unit_id
+                WHERE oi.order_id = o.order_id
+            ) i ON TRUE
+            WHERE o.order_id = %s AND o.user_id = %s
+            """,
+            (order_id, user_id),
+        ).fetchone()
+
+
+def create_batch_orders(
+    conn: Connection,
+    user_id: int,
+    pincode_id: int,
+    items: list[dict],
+) -> list[dict]:
+    """Create confirmed orders grouped by platform_id for multiple items at once."""
+    with conn.transaction():
+        conn.execute("SET TRANSACTION READ WRITE")
+        addr = conn.execute(
+            """
+            SELECT address_id
+            FROM user_addresses
+            WHERE user_id = %s
+            ORDER BY is_default DESC, address_id ASC
+            LIMIT 1
+            """,
+            (user_id,),
+        ).fetchone()
+        delivery_address_id = addr["address_id"] if addr else None
+
+        by_platform: dict[int, list[dict]] = {}
+        for item in items:
+            listing = conn.execute(
+                """
+                SELECT pl.listing_id, pl.platform_id, la.latest_price
+                FROM product_listings pl
+                JOIN listing_availability la
+                  ON la.listing_id = pl.listing_id AND la.pincode_id = %s
+                WHERE pl.listing_id = %s AND la.latest_price IS NOT NULL
+                """,
+                (pincode_id, item["listing_id"]),
+            ).fetchone()
+            if not listing:
+                continue
+            by_platform.setdefault(int(listing["platform_id"]), []).append(
+                {
+                    "listing_id": int(listing["listing_id"]),
+                    "quantity": float(item["quantity"]),
+                    "unit_price": float(listing["latest_price"]),
+                }
+            )
+
+        if not by_platform:
+            return []
+
+        created_ids: list[int] = []
+        for platform_id, p_items in by_platform.items():
+            total_amount = round(sum(i["unit_price"] * i["quantity"] for i in p_items), 2)
+            order_row = conn.execute(
+                """
+                INSERT INTO orders (user_id, platform_id, delivery_address_id, order_status_id, total_amount, ordered_at)
+                SELECT %s, %s, %s, os.order_status_id, %s, LOCALTIMESTAMP
+                FROM order_statuses os
+                WHERE os.status_name = 'CONFIRMED'
+                RETURNING order_id
+                """,
+                (user_id, platform_id, delivery_address_id, total_amount),
+            ).fetchone()
+            if not order_row:
+                continue
+            oid = order_row["order_id"]
+            created_ids.append(oid)
+            for it in p_items:
+                conn.execute(
+                    """
+                    INSERT INTO order_items (order_id, listing_id, quantity, unit_price)
+                    VALUES (%s, %s, %s, %s)
+                    """,
+                    (oid, it["listing_id"], it["quantity"], it["unit_price"]),
+                )
+
+        if not created_ids:
+            return []
+
+        return conn.execute(
+            """
+            SELECT
+                o.order_id,
+                o.ordered_at,
+                o.platform_id,
+                pf.platform_name,
+                s.status_name AS status,
+                o.total_amount,
+                COALESCE(i.items, '[]'::jsonb) AS items
+            FROM orders o
+            LEFT JOIN platforms pf ON pf.platform_id = o.platform_id
+            LEFT JOIN order_statuses s ON s.order_status_id = o.order_status_id
+            LEFT JOIN LATERAL (
+                SELECT JSONB_AGG(
+                    JSONB_BUILD_OBJECT(
+                        'product_id', p.product_id,
+                        'product_name', p.product_name,
+                        'brand_name', b.brand_name,
+                        'pack_quantity', p.quantity,
+                        'unit_name', u.unit_name,
+                        'units', oi.quantity,
+                        'unit_price', oi.unit_price
+                    )
+                    ORDER BY oi.order_item_id
+                ) AS items
+                FROM order_items oi
+                JOIN product_listings pl ON pl.listing_id = oi.listing_id
+                JOIN products p ON p.product_id = pl.product_id
+                LEFT JOIN brands b ON b.brand_id = p.brand_id
+                LEFT JOIN units u ON u.unit_id = p.unit_id
+                WHERE oi.order_id = o.order_id
+            ) i ON TRUE
+            WHERE o.order_id = ANY(%s) AND o.user_id = %s
+            ORDER BY o.order_id DESC
+            """,
+            (created_ids, user_id),
+        ).fetchall()
+
+
+def _fetch_shopping_lists(conn: Connection, user_id: int) -> list[dict]:
+    return conn.execute(
+        """
+        SELECT
+            sl.list_id,
+            sl.list_name,
+            sl.created_at,
+            COALESCE(
+                JSONB_AGG(
+                    JSONB_BUILD_OBJECT(
+                        'product_id', sli.product_id,
+                        'quantity', sli.quantity
+                    )
+                    ORDER BY sli.product_id
+                ) FILTER (WHERE sli.product_id IS NOT NULL),
+                '[]'::jsonb
+            ) AS items
+        FROM shopping_lists sl
+        LEFT JOIN shopping_list_items sli ON sli.list_id = sl.list_id
+        WHERE sl.user_id = %s
+        GROUP BY sl.list_id, sl.list_name, sl.created_at
+        ORDER BY sl.list_id ASC
+        """,
+        (user_id,),
+    ).fetchall()
+
+
+def list_shopping_lists(conn: Connection, user_id: int) -> list[dict]:
+    lists = _fetch_shopping_lists(conn, user_id)
+    if not lists:
+        with conn.transaction():
+            conn.execute("SET TRANSACTION READ WRITE")
+            conn.execute(
+                """
+                INSERT INTO shopping_lists (user_id, list_name, created_at)
+                VALUES (%s, 'My Groceries', LOCALTIMESTAMP)
+                """,
+                (user_id,),
+            )
+        lists = _fetch_shopping_lists(conn, user_id)
+    return lists
+
+
+def create_shopping_list(conn: Connection, user_id: int, list_name: str) -> dict:
+    with conn.transaction():
+        conn.execute("SET TRANSACTION READ WRITE")
+        row = conn.execute(
+            """
+            INSERT INTO shopping_lists (user_id, list_name, created_at)
+            VALUES (%s, %s, LOCALTIMESTAMP)
+            RETURNING list_id, list_name, created_at
+            """,
+            (user_id, list_name),
+        ).fetchone()
+        return {**row, "items": []}
+
+
+def set_shopping_list_item(
+    conn: Connection,
+    user_id: int,
+    list_id: int,
+    product_id: int,
+    quantity: float,
+) -> dict | None:
+    with conn.transaction():
+        conn.execute("SET TRANSACTION READ WRITE")
+        owner = conn.execute(
+            "SELECT list_id FROM shopping_lists WHERE list_id = %s AND user_id = %s",
+            (list_id, user_id),
+        ).fetchone()
+        if not owner:
+            return None
+        if quantity <= 0:
+            conn.execute(
+                "DELETE FROM shopping_list_items WHERE list_id = %s AND product_id = %s",
+                (list_id, product_id),
+            )
+        else:
+            conn.execute(
+                """
+                INSERT INTO shopping_list_items (list_id, product_id, quantity)
+                VALUES (%s, %s, %s)
+                ON CONFLICT (list_id, product_id)
+                DO UPDATE SET quantity = EXCLUDED.quantity
+                """,
+                (list_id, product_id, quantity),
+            )
+        lists = _fetch_shopping_lists(conn, user_id)
+        return next((lst for lst in lists if lst["list_id"] == list_id), None)

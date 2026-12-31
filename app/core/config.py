@@ -20,6 +20,11 @@ class Settings(BaseSettings):
 
     cors_origins: str = "http://localhost:5173"
 
+    parent_agent_url: str = ""
+    redpanda_adp_token: SecretStr = SecretStr("")
+    a2a_timeout_seconds: float = 120.0
+    user_events_connect_url: str = "http://127.0.0.1:8010/events"
+
     @property
     def cors_origin_list(self) -> list[str]:
         return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]

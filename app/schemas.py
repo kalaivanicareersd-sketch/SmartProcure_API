@@ -64,6 +64,17 @@ class Offer(BaseModel):
     image_url: str | None
 
 
+class ProductVariant(BaseModel):
+    product_id: int
+    quantity: float | None
+    unit_name: str | None
+    best_price: float | None
+    highest_price: float | None
+    average_price: float | None
+    available_count: int
+    offers: list[Offer]
+
+
 class Product(BaseModel):
     product_id: int
     product_name: str
@@ -76,6 +87,7 @@ class Product(BaseModel):
     average_price: float | None
     available_count: int
     offers: list[Offer]
+    variants: list[ProductVariant] = []
 
 
 class ProductPage(BaseModel):
@@ -103,6 +115,44 @@ class Order(BaseModel):
     status: str | None
     total_amount: float | None
     items: list[OrderItem]
+
+
+class OrderCreate(BaseModel):
+    listing_id: int = Field(ge=1, le=2**63 - 1)
+    pincode_id: int = Field(ge=1, le=2**63 - 1)
+    quantity: float = Field(default=1, gt=0, le=100)
+
+
+class BatchOrderItem(BaseModel):
+    listing_id: int = Field(ge=1, le=2**63 - 1)
+    quantity: float = Field(default=1, gt=0, le=100)
+
+
+class BatchOrderCreate(BaseModel):
+    pincode_id: int = Field(ge=1, le=2**63 - 1)
+    items: list[BatchOrderItem] = Field(min_length=1, max_length=100)
+
+
+class ShoppingListItemOut(BaseModel):
+    product_id: int
+    quantity: float
+
+
+class ShoppingListOut(BaseModel):
+    list_id: int
+    list_name: str
+    created_at: datetime | None
+    items: list[ShoppingListItemOut]
+
+
+class ShoppingListCreate(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+    list_name: str = Field(min_length=1, max_length=120)
+
+
+class ShoppingListItemUpdate(BaseModel):
+    product_id: int = Field(ge=1, le=2**63 - 1)
+    quantity: float = Field(ge=0, le=1000)
 
 
 class Address(BaseModel):

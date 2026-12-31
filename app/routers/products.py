@@ -3,7 +3,7 @@ from typing import Annotated
 from fastapi import APIRouter, HTTPException, Path, Query, status
 
 from app.core.database import DbConnection
-from app.repositories import products
+from app.repositories import iceberg_history, products
 from app.schemas import Product, ProductPage, ProductSort
 
 MAX_ID = 2**63 - 1
@@ -30,6 +30,7 @@ def list_products(
     sort: ProductSort = ProductSort.NAME,
     page: Annotated[int, Query(ge=1, le=100_000)] = 1,
     page_size: Annotated[int, Query(ge=1, le=100)] = 24,
+    offset: Annotated[int | None, Query(ge=0, le=10_000_000)] = None,
 ):
     items, total = products.list_products(
         conn,
@@ -45,6 +46,7 @@ def list_products(
         sort=sort,
         page=page,
         page_size=page_size,
+        offset=offset,
     )
     return {"items": items, "total": total, "page": page, "page_size": page_size}
 
@@ -59,3 +61,23 @@ def get_product(
     if product is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Product not found.")
     return product
+
+
+@router.get("/{product_id}/price-history")
+def get_product_price_history(
+    product_id: Annotated[int, Path(ge=1, le=MAX_ID)],
+    pincode_id: PincodeId,
+    conn: DbConnection,
+    days: Annotated[int, Query(ge=1, le=365)] = 30,
+):
+    return iceberg_history.get_product_price_history(conn, product_id, pincode_id, days)
+
+
+@router.get("/{product_id}/suggestions")
+def get_product_suggestions(
+    product_id: Annotated[int, Path(ge=1, le=MAX_ID)],
+    pincode_id: PincodeId,
+    conn: DbConnection,
+    limit: Annotated[int, Query(ge=1, le=24)] = 8,
+):
+    return products.get_product_suggestions(conn, product_id, pincode_id, limit)

@@ -1,0 +1,1 @@
+"""SmartProcure MCP Server package."""

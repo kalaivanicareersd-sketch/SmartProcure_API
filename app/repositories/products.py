@@ -8,6 +8,8 @@ PRODUCT_CTE = """
     WITH matched AS (
         SELECT
             p.product_id,
+            p.brand_id,
+            p.category_id,
             p.product_name,
             b.brand_name,
             c.category_name,
@@ -79,6 +81,46 @@ PRODUCT_CTE = """
     )
 """
 
+VARIANT_ORDER = (
+    "CASE WHEN unit_name IN ('KG', 'L') THEN quantity * 1000 ELSE quantity END "
+    "ASC NULLS LAST, unit_name, product_id"
+)
+
+GROUPED_CTE = (
+    PRODUCT_CTE
+    + f"""
+    , grouped AS (
+        SELECT
+            (ARRAY_AGG(product_id ORDER BY {VARIANT_ORDER}))[1] AS product_id,
+            product_name,
+            brand_name,
+            category_name,
+            (ARRAY_AGG(quantity ORDER BY {VARIANT_ORDER}))[1] AS quantity,
+            (ARRAY_AGG(unit_name ORDER BY {VARIANT_ORDER}))[1] AS unit_name,
+            (ARRAY_AGG(best_price ORDER BY {VARIANT_ORDER}))[1] AS best_price,
+            (ARRAY_AGG(highest_price ORDER BY {VARIANT_ORDER}))[1] AS highest_price,
+            (ARRAY_AGG(average_price ORDER BY {VARIANT_ORDER}))[1] AS average_price,
+            (ARRAY_AGG(available_count ORDER BY {VARIANT_ORDER}))[1] AS available_count,
+            (ARRAY_AGG(offers ORDER BY {VARIANT_ORDER}))[1] AS offers,
+            JSONB_AGG(
+                JSONB_BUILD_OBJECT(
+                    'product_id', product_id,
+                    'quantity', quantity,
+                    'unit_name', unit_name,
+                    'best_price', best_price,
+                    'highest_price', highest_price,
+                    'average_price', average_price,
+                    'available_count', available_count,
+                    'offers', offers
+                )
+                ORDER BY {VARIANT_ORDER}
+            ) AS variants
+        FROM result
+        GROUP BY brand_id, product_name, category_id, brand_name, category_name
+    )
+"""
+)
+
 NAME_ORDER = "product_name, brand_name, unit_name, quantity, product_id"
 
 ORDER_BY = {
@@ -114,7 +156,9 @@ def list_products(
     sort: ProductSort,
     page: int,
     page_size: int,
+    offset: int | None = None,
 ) -> tuple[list[dict], int]:
+    effective_offset = offset if offset is not None else (page - 1) * page_size
     params = {
         "product_ids": product_ids or None,
         "pincode_id": pincode_id,
@@ -126,21 +170,21 @@ def list_products(
         "max_price": max_price,
         "in_stock": in_stock,
         "limit": page_size,
-        "offset": (page - 1) * page_size,
+        "offset": effective_offset,
     }
     total = conn.execute(
-        PRODUCT_CTE + "SELECT COUNT(*) AS total FROM result", params
+        GROUPED_CTE + "SELECT COUNT(*) AS total FROM grouped", params
     ).fetchone()["total"]
     items = conn.execute(
-        PRODUCT_CTE
-        + f"SELECT * FROM result ORDER BY {ORDER_BY[sort]} LIMIT %(limit)s OFFSET %(offset)s",
+        GROUPED_CTE
+        + f"SELECT * FROM grouped ORDER BY {ORDER_BY[sort]} LIMIT %(limit)s OFFSET %(offset)s",
         params,
     ).fetchall()
     return items, total
 
 
 def get_product(conn: Connection, product_id: int, pincode_id: int) -> dict | None:
-    return conn.execute(
+    row = conn.execute(
         PRODUCT_CTE + "SELECT * FROM result",
         {
             "product_ids": [product_id],
@@ -154,3 +198,122 @@ def get_product(conn: Connection, product_id: int, pincode_id: int) -> dict | No
             "in_stock": False,
         },
     ).fetchone()
+    if row is None:
+        return None
+
+    sibling_ids = [
+        r["product_id"]
+        for r in conn.execute(
+            """
+            SELECT product_id
+            FROM products
+            WHERE brand_id IS NOT DISTINCT FROM %s
+              AND product_name = %s
+              AND category_id IS NOT DISTINCT FROM %s
+            ORDER BY product_id
+            """,
+            (row["brand_id"], row["product_name"], row["category_id"]),
+        ).fetchall()
+    ]
+    if len(sibling_ids) > 1:
+        variants = conn.execute(
+            PRODUCT_CTE
+            + f"""
+            SELECT product_id, quantity, unit_name, best_price, highest_price,
+                   average_price, available_count, offers
+            FROM result
+            ORDER BY {VARIANT_ORDER}
+            """,
+            {
+                "product_ids": sibling_ids,
+                "pincode_id": pincode_id,
+                "patterns": [],
+                "platform_ids": None,
+                "category_ids": None,
+                "brand_ids": None,
+                "min_price": None,
+                "max_price": None,
+                "in_stock": False,
+            },
+        ).fetchall()
+        row["variants"] = variants
+    else:
+        row["variants"] = []
+    return row
+
+
+def get_product_suggestions(
+    conn: Connection,
+    product_id: int,
+    pincode_id: int,
+    limit: int = 8,
+) -> dict[str, list[dict]]:
+    base = conn.execute(
+        "SELECT product_name, category_id FROM products WHERE product_id = %s",
+        (product_id,),
+    ).fetchone()
+    if not base:
+        return {"other_brands": [], "similar_products": []}
+
+    other_ids = [
+        r["product_id"]
+        for r in conn.execute(
+            """
+            SELECT product_id FROM products
+            WHERE product_name = %s AND product_id <> %s
+            ORDER BY product_id LIMIT %s
+            """,
+            (base["product_name"], product_id, limit),
+        ).fetchall()
+    ]
+    similar_ids = [
+        r["product_id"]
+        for r in conn.execute(
+            """
+            SELECT product_id FROM products
+            WHERE category_id = %s AND product_name <> %s
+            ORDER BY product_id LIMIT %s
+            """,
+            (base["category_id"], base["product_name"], limit),
+        ).fetchall()
+    ]
+
+    other_brands = (
+        list_products(
+            conn,
+            pincode_id=pincode_id,
+            search=None,
+            platform_ids=None,
+            category_ids=None,
+            brand_ids=None,
+            product_ids=other_ids,
+            min_price=None,
+            max_price=None,
+            in_stock=False,
+            sort=ProductSort.PRICE_ASC,
+            page=1,
+            page_size=limit,
+        )[0]
+        if other_ids
+        else []
+    )
+    similar_products = (
+        list_products(
+            conn,
+            pincode_id=pincode_id,
+            search=None,
+            platform_ids=None,
+            category_ids=None,
+            brand_ids=None,
+            product_ids=similar_ids,
+            min_price=None,
+            max_price=None,
+            in_stock=False,
+            sort=ProductSort.SAVINGS,
+            page=1,
+            page_size=limit,
+        )[0]
+        if similar_ids
+        else []
+    )
+    return {"other_brands": other_brands, "similar_products": similar_products}

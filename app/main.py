@@ -10,7 +10,7 @@ from psycopg_pool import PoolTimeout
 from app.core.config import get_settings
 from app.core.database import DbConnection, create_pool
 from app.core.security import get_current_user
-from app.routers import account, auth, catalog, products
+from app.routers import account, assistant, auth, catalog, events, products
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +50,8 @@ def create_app() -> FastAPI:
     api.include_router(catalog.router, dependencies=[Depends(get_current_user)])
     api.include_router(products.router, dependencies=[Depends(get_current_user)])
     api.include_router(account.router)
+    api.include_router(assistant.router, dependencies=[Depends(get_current_user)])
+    api.include_router(events.router, dependencies=[Depends(get_current_user)])
     app.include_router(api)
     return app
 
